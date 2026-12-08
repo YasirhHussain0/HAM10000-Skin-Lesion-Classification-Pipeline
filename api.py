@@ -1,56 +1,124 @@
-from flask import Flask, request, jsonify, render_template
-from models import MobileNetV2Model, output_shape
-from transforms import eval_data_transform as transform
-from helpers import get_is_healthy_plant_disease
+import json
+from pathlib import Path
+
 import torch
-import numpy as np
-from PIL import Image, ImageFile
-import pickle
+from flask import Flask, current_app, jsonify, render_template, request
+from PIL import Image, UnidentifiedImageError
 
-device = "cuda" if torch.cuda.is_available() else "cpu"
+from config import CHECKPOINT_PATH, CLASS_MAPPING_PATH
+from labels import CLASS_DISPLAY_NAMES, CLASS_NAMES
+from models import MobileNetV2Model
+from transforms import eval_data_transform
 
-model = MobileNetV2Model(output_shape).to(device)
-model.load_state_dict(torch.load("./models/mobilenet_v2_model.pt", map_location=device))
-model.eval()
+DISCLAIMER = (
+    "Research and educational use only. This prediction is not a medical diagnosis."
+)
 
-with open("./models/classes.pkl", "rb") as f:
-    classes = pickle.load(f)
 
-app = Flask(__name__)
+def load_predictor(
+    checkpoint_path: Path = CHECKPOINT_PATH,
+    class_mapping_path: Path = CLASS_MAPPING_PATH,
+):
+    checkpoint_path = Path(checkpoint_path)
+    class_mapping_path = Path(class_mapping_path)
+    if not checkpoint_path.is_file():
+        raise FileNotFoundError(
+            f"HAM10000 model checkpoint not found at {checkpoint_path}. "
+            "Place the dataset locally and run train.py first."
+        )
+    if not class_mapping_path.is_file():
+        raise FileNotFoundError(
+            f"HAM10000 class mapping not found at {class_mapping_path}."
+        )
 
-def predict(img: ImageFile):
-    img_tensor = transform(img).unsqueeze(dim=0).to(device)
+    with class_mapping_path.open(encoding="utf-8") as file:
+        class_mapping = json.load(file)
+    if tuple(class_mapping) != CLASS_NAMES:
+        raise ValueError("Class mapping does not match the expected HAM10000 labels")
+    for index, class_code in enumerate(CLASS_NAMES):
+        if (
+            class_mapping[class_code].get("index") != index
+            or class_mapping[class_code].get("display_name")
+            != CLASS_DISPLAY_NAMES[class_code]
+        ):
+            raise ValueError(f"Invalid class mapping entry for {class_code!r}")
 
-    with torch.inference_mode():
-        pred = model(img_tensor)
-        pred = torch.softmax(pred, dim=1)
-        proba = round(pred.max().item(), 5)
-        pred = pred.argmax(dim=1).item()
-        result = get_is_healthy_plant_disease(classes[pred])
-        result["probability"] = proba
-        return result
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=True)
+    if tuple(checkpoint.get("class_names", ())) != CLASS_NAMES:
+        raise ValueError("Model checkpoint does not contain the HAM10000 class order")
 
-@app.route('/')
-def index():
-    return render_template('index.html')
+    model = MobileNetV2Model(num_classes=len(CLASS_NAMES), pretrained=False).to(device)
+    model.load_state_dict(checkpoint["model_state_dict"])
+    model.eval()
 
-@app.route('/predict', methods=['POST'])
-def predict_endpoint():
-    if 'file' not in request.files:
-        return jsonify({'error': 'No file in the request'}), 400
+    def predict(image: Image.Image):
+        image_tensor = eval_data_transform(image).unsqueeze(0).to(device)
+        with torch.inference_mode():
+            probabilities = torch.softmax(model(image_tensor), dim=1)[0]
+        predicted_index = int(probabilities.argmax().item())
+        class_code = CLASS_NAMES[predicted_index]
+        return {
+            "class_code": class_code,
+            "class_name": CLASS_DISPLAY_NAMES[class_code],
+            "probability": round(float(probabilities[predicted_index].item()), 5),
+            "disclaimer": DISCLAIMER,
+        }
 
-    file = request.files['file']
+    return predict
 
-    try:
-        img = Image.open(file.stream).convert('RGB')
-    except Exception as e:
-        return jsonify({'error': f'Not an image file'}), 400
 
-    result = predict(img)
-    return jsonify(result)
+def create_app(
+    predictor=None,
+    checkpoint_path: Path = CHECKPOINT_PATH,
+    class_mapping_path: Path = CLASS_MAPPING_PATH,
+) -> Flask:
+    app = Flask(__name__)
+    app.config["PREDICTOR"] = predictor
+    app.config["CHECKPOINT_PATH"] = checkpoint_path
+    app.config["CLASS_MAPPING_PATH"] = class_mapping_path
+    app.config["MAX_CONTENT_LENGTH"] = 10 * 1024 * 1024
 
-if __name__ == '__main__':
+    @app.route("/")
+    def index():
+        return render_template("index.html")
+
+    @app.errorhandler(413)
+    def request_too_large(_error):
+        return jsonify({"error": "The uploaded image exceeds the 10 MB limit"}), 413
+
+    @app.route("/predict", methods=["POST"])
+    def predict_endpoint():
+        if "file" not in request.files:
+            return jsonify({"error": "No image file was included in the request"}), 400
+        uploaded_file = request.files["file"]
+        if not uploaded_file.filename:
+            return jsonify({"error": "No image file was selected"}), 400
+
+        try:
+            with Image.open(uploaded_file.stream) as source_image:
+                image = source_image.convert("RGB")
+        except (UnidentifiedImageError, OSError, ValueError):
+            return jsonify({"error": "The uploaded file is not a readable image"}), 400
+
+        predictor_fn = current_app.config.get("PREDICTOR")
+        if predictor_fn is None:
+            try:
+                predictor_fn = load_predictor(
+                    current_app.config["CHECKPOINT_PATH"],
+                    current_app.config["CLASS_MAPPING_PATH"],
+                )
+            except FileNotFoundError as error:
+                return jsonify({"error": str(error)}), 503
+            current_app.config["PREDICTOR"] = predictor_fn
+
+        return jsonify(predictor_fn(image))
+
+    return app
+
+
+app = create_app()
+
+
+if __name__ == "__main__":
     app.run(debug=True)
-
-
-

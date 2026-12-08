@@ -1,3 +1,8 @@
 data
 data.zip
 __pycache__
+.pytest_cache
+.venv
+models/ham10000_mobilenet_v2.pt
+models/evaluation_metrics.json
+models/confusion_matrix.csv

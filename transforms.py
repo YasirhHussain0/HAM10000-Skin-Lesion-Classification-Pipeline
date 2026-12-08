@@ -1,16 +1,26 @@
 from torchvision import transforms
 
-train_data_transform = transforms.Compose([
-    transforms.Resize(size=(224,224)),
-    transforms.RandomHorizontalFlip(p=0.5),
-    transforms.ColorJitter(brightness=0.5,
-                           contrast=0.5,
-                           saturation=0.2,
-                           hue=0.1),
-    transforms.ToTensor()
-])
+from config import IMAGE_SIZE
 
-eval_data_transform = transforms.Compose([
-    transforms.Resize(size=(224,224)),
-    transforms.ToTensor()
-])
+IMAGENET_MEAN = (0.485, 0.456, 0.406)
+IMAGENET_STD = (0.229, 0.224, 0.225)
+
+train_data_transform = transforms.Compose(
+    [
+        transforms.Resize((IMAGE_SIZE, IMAGE_SIZE)),
+        transforms.RandomHorizontalFlip(p=0.5),
+        transforms.RandomVerticalFlip(p=0.5),
+        transforms.RandomRotation(degrees=20),
+        transforms.ColorJitter(brightness=0.15, contrast=0.15, saturation=0.1),
+        transforms.ToTensor(),
+        transforms.Normalize(IMAGENET_MEAN, IMAGENET_STD),
+    ]
+)
+
+eval_data_transform = transforms.Compose(
+    [
+        transforms.Resize((IMAGE_SIZE, IMAGE_SIZE)),
+        transforms.ToTensor(),
+        transforms.Normalize(IMAGENET_MEAN, IMAGENET_STD),
+    ]
+)

@@ -1,0 +1,30 @@
+{
+  "akiec": {
+    "index": 0,
+    "display_name": "Actinic keratoses / intraepithelial carcinoma"
+  },
+  "bcc": {
+    "index": 1,
+    "display_name": "Basal cell carcinoma"
+  },
+  "bkl": {
+    "index": 2,
+    "display_name": "Benign keratosis-like lesions"
+  },
+  "df": {
+    "index": 3,
+    "display_name": "Dermatofibroma"
+  },
+  "mel": {
+    "index": 4,
+    "display_name": "Melanoma"
+  },
+  "nv": {
+    "index": 5,
+    "display_name": "Melanocytic nevi"
+  },
+  "vasc": {
+    "index": 6,
+    "display_name": "Vascular lesions"
+  }
+}
